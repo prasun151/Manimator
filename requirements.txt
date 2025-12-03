@@ -1,0 +1,5 @@
+streamlit
+manim
+google-generativeai
+exa-py
+watchdog
