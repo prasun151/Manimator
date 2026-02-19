@@ -2,12 +2,21 @@ import streamlit as st
 import os
 import re
 import subprocess
+import tempfile
 import google.generativeai as genai
 
 # --- Configuration & Setup ---
 st.set_page_config(page_title="Manimator", page_icon="🎬", layout="wide")
 
 st.title("🎬 Manimator: Concept to Animation")
+
+# Check for Manim installation
+try:
+    subprocess.run(["manim", "--version"], capture_output=True, check=True)
+except FileNotFoundError:
+    st.error("⚠️ Manim is not installed or not in PATH! Please install it to render animations.")
+except subprocess.CalledProcessError:
+    st.error("⚠️ Manim installation seems broken. Please check your installation.")
 
 # Sidebar for API Keys
 with st.sidebar:
@@ -95,13 +104,10 @@ def generate_manim_code(query, api_key):
         response = model.generate_content(prompt)
         code = response.text
         
-        # Clean up markdown formatting if present
-        if code.startswith("```python"):
-            code = code.replace("```python", "", 1)
-        if code.startswith("```"):
-            code = code.replace("```", "", 1)
-        if code.endswith("```"):
-            code = code.replace("```", "", 1)
+        # Clean up markdown formatting
+        match = re.search(r"```(?:python)?\n?(.*?)```", code, re.DOTALL)
+        if match:
+            code = match.group(1)
             
         return code.strip()
     except Exception as e:
@@ -141,57 +147,53 @@ def fix_manim_code(code, error_log, api_key):
         response = model.generate_content(prompt)
         fixed_code = response.text
         
-        if fixed_code.startswith("```python"):
-            fixed_code = fixed_code.replace("```python", "", 1)
-        if fixed_code.startswith("```"):
-            fixed_code = fixed_code.replace("```", "", 1)
-        if fixed_code.endswith("```"):
-            fixed_code = fixed_code.replace("```", "", 1)
+        match = re.search(r"```(?:python)?\n?(.*?)```", fixed_code, re.DOTALL)
+        if match:
+            fixed_code = match.group(1)
             
         return fixed_code.strip()
     except Exception as e:
         return None
 
 def render_manim_code(code):
-    """Saves code to file and runs Manim. Returns (video_path, error_message)."""
-    file_path = "generated_scene.py"
-    
-    with open(file_path, "w") as f:
-        f.write(code)
+    """Saves code to file and runs Manim. Returns (video_bytes, error_message)."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        file_path = os.path.join(temp_dir, "generated_scene.py")
+        media_dir = os.path.join(temp_dir, "media")
         
-    # Extract scene class name
-    scene_match = re.search(r"class\s+(\w+)\(Scene\):", code)
-    scene_name = scene_match.group(1) if scene_match else "GenScene"
+        with open(file_path, "w") as f:
+            f.write(code)
 
-    # Clean up previous media
-    if os.path.exists("media"):
-        import shutil
-        shutil.rmtree("media") # Clear old renders to ensure we get the new one
+        # Extract scene class name
+        scene_match = re.search(r"class\s+(\w+)\s*\(.*Scene.*\):", code)
+        scene_name = scene_match.group(1) if scene_match else "GenScene"
 
-    cmd = ["manim", "-ql", "--media_dir", "media", file_path, scene_name]
-    
-    process = subprocess.run(cmd, capture_output=True, text=True)
-    
-    if process.returncode != 0:
-        return None, process.stderr
-    
-    # Find the generated video file
-    video_path = None
-    try:
-        for root, dirs, files in os.walk("media"):
-            for file in files:
-                if file.endswith(".mp4"):
-                    video_path = os.path.join(root, file)
-                    break # Found it!
-            if video_path:
-                break
-    except Exception as e:
-        return None, f"Error searching for video file: {e}"
-    
-    if video_path and os.path.exists(video_path):
-        return video_path, None
-    else:
-        return None, f"Render finished but video file not found. Expected scene: {scene_name}"
+        cmd = ["manim", "-ql", "--media_dir", media_dir, file_path, scene_name]
+
+        process = subprocess.run(cmd, capture_output=True, text=True)
+
+        if process.returncode != 0:
+            return None, process.stderr
+
+        # Find the generated video file
+        video_path = None
+        try:
+            for root, dirs, files in os.walk(media_dir):
+                for file in files:
+                    if file.endswith(".mp4"):
+                        video_path = os.path.join(root, file)
+                        break # Found it!
+                if video_path:
+                    break
+        except Exception as e:
+            return None, f"Error searching for video file: {e}"
+
+        if video_path and os.path.exists(video_path):
+            with open(video_path, "rb") as f:
+                video_bytes = f.read()
+            return video_bytes, None
+        else:
+            return None, f"Render finished but video file not found. Expected scene: {scene_name}"
 
 # --- Main UI Logic ---
 
@@ -218,7 +220,7 @@ if st.button("Generate Animation"):
         max_retries = 2
         attempt = 0
         success = False
-        video_path = None
+        video_bytes = None
         current_code = code
 
         progress_bar = st.progress(0, text="Rendering...")
@@ -227,9 +229,9 @@ if st.button("Generate Animation"):
             progress_text = f"Rendering Attempt {attempt + 1}/{max_retries + 1}..."
             progress_bar.progress((attempt + 1) / (max_retries + 2), text=progress_text)
             
-            video_path, error = render_manim_code(current_code)
+            video_bytes, error = render_manim_code(current_code)
             
-            if video_path:
+            if video_bytes:
                 success = True
                 progress_bar.progress(1.0, text="Rendering Complete!")
             else:
@@ -252,11 +254,8 @@ if st.button("Generate Animation"):
             
             attempt += 1
 
-        if success and video_path:
+        if success and video_bytes:
             st.success("Animation Rendered Successfully!")
-            
-            with open(video_path, "rb") as f:
-                video_bytes = f.read()
             
             st.video(video_bytes)
             
